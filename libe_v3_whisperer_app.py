@@ -22,7 +22,7 @@ warnings.filterwarnings("ignore")
 # PAGE CONFIG & CLASSIFIED BLOOMBERG-FOR-SPIES TERMINAL STYLING (v4.0)
 # ==============================================================================
 st.set_page_config(
-    page_title="LIBE INTEL // BLOOMBERG SPY TERMINAL v4.1",
+    page_title="LIBE INTEL // BLOOMBERG SPY TERMINAL v4.2",
     page_icon="🕵️",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -120,6 +120,28 @@ st.markdown("""
         border-radius: 6px; padding: 13px 16px; margin-bottom: 12px;
         font-family: 'JetBrains Mono', monospace; font-size: 0.87rem; color: #FFE4E6;
     }
+    
+    .comp-card-strong {
+        background-color: #071F18; border: 1px solid #00FF9C; border-top: 3px solid #00FF9C;
+        border-radius: 6px; padding: 11px 13px; margin-bottom: 8px;
+    }
+    .comp-card-mid {
+        background-color: #16140A; border: 1px solid #FF9900; border-top: 3px solid #FF9900;
+        border-radius: 6px; padding: 11px 13px; margin-bottom: 8px;
+    }
+    .comp-card-weak {
+        background-color: #230910; border: 1px solid #FF3355; border-top: 3px solid #FF3355;
+        border-radius: 6px; padding: 11px 13px; margin-bottom: 8px;
+    }
+    .cust-card {
+        background-color: #0B1324; border: 1px solid #1E3A5F; border-left: 4px solid #38BDF8;
+        border-radius: 6px; padding: 10px 13px; margin-bottom: 8px;
+    }
+    .cust-card-gov {
+        background-color: #141229; border: 1px solid #A855F7; border-left: 4px solid #C084FC;
+        border-radius: 6px; padding: 10px 13px; margin-bottom: 8px;
+    }
+
     .debt-intel-box {
         background-color: #161024; border: 1px solid #F59E0B; border-left: 5px solid #F59E0B;
         border-radius: 6px; padding: 12px 15px; margin-bottom: 12px; color: #FEF3C7; font-size: 0.86rem;
@@ -215,7 +237,7 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-SEC_HEADERS = {"User-Agent": "LibeFundSpyTerminal/4.1 (contact: research@libefund.local)"}
+SEC_HEADERS = {"User-Agent": "LibeFundSpyTerminal/4.2 (contact: research@libefund.local)"}
 WATCHLIST_FILE = "whisperer_watchlist.json"
 DILUTION_FORMS = {"S-3", "S-3/A", "424B5", "S-1", "S-1/A", "F-3", "F-3/A", "424B4", "RW"}
 
@@ -782,6 +804,240 @@ def build_short_plan(mkt: dict, ev: dict) -> dict:
         "why_dying": why_dying,
     }
 
+
+
+
+# ==============================================================================
+# COMPANY ARCHETYPE CLASSIFIER, COMPETITOR PEER RADAR & CUSTOMER PROFILER (v4.2)
+# ==============================================================================
+PEER_MAP = {
+    "RKLB": ["ASTS", "LUNR", "LMT"],
+    "ASTS": ["RKLB", "GSAT", "IRDM"],
+    "SOFI": ["HOOD", "NU", "AFRM"],
+    "HOOD": ["SOFI", "SCHW", "COIN"],
+    "NU":   ["XP", "SOFI", "ITUB"],
+    "XP":   ["NU", "ITUB", "HOOD"],
+    "PLTR": ["BBAI", "AI", "SNOW"],
+    "BBAI": ["PLTR", "AI", "PATH"],
+    "RGTI": ["IONQ", "QBTS", "IBM"],
+    "IONQ": ["RGTI", "QBTS", "IBM"],
+    "QBTS": ["IONQ", "RGTI", "IBM"],
+    "IQMX": ["IONQ", "RGTI", "QBTS"],
+    "EGHT": ["RNG", "FIVN", "TWLO"],
+    "NVDA": ["AMD", "INTC", "MRVL"],
+    "AMD":  ["NVDA", "INTC", "MU"],
+    "INTC": ["AMD", "NVDA", "ON"],
+    "SMCI": ["DELL", "HPE", "AMD"],
+    "KBH":  ["DHI", "LEN", "TOL"],
+    "DHI":  ["LEN", "KBH", "TOL"],
+    "LEN":  ["DHI", "KBH", "TOL"],
+    "TOL":  ["DHI", "LEN", "KBH"],
+    "HIMS": ["TDOC", "AMZN", "CVS"],
+    "PYPL": ["XYZ", "AFRM", "SOFI"],
+    "UBER": ["LYFT", "DASH", "GRAB"],
+    "MARA": ["CLSK", "RIOT", "BITF"],
+    "CLSK": ["MARA", "RIOT", "BITF"],
+    "BITF": ["MARA", "CLSK", "RIOT"],
+    "RIVN": ["TSLA", "LCID", "F"],
+    "PLUG": ["FCEL", "BE", "BLDP"],
+    "OKLO": ["SMR", "CCJ", "VST"],
+    "SMR":  ["OKLO", "CCJ", "VST"],
+    "CCJ":  ["UEC", "OKLO", "SMR"],
+    "SNAP": ["META", "PINS", "RDDT"],
+    "PATH": ["PLTR", "NOW", "AI"],
+    "UPST": ["SOFI", "AFRM", "LC"],
+    "AFRM": ["PYPL", "SOFI", "UPST"],
+    "BABA": ["JD", "PDD", "AMZN"],
+    "RIG":  ["SLB", "HAL", "VAL"],
+    "SLB":  ["HAL", "BKR", "RIG"],
+    "HAL":  ["SLB", "BKR", "RIG"],
+}
+
+
+def classify_company_archetype(mkt: dict, ev: dict) -> dict:
+    """Assigns a clear Spy-Terminal Company Archetype icon & label to any company."""
+    mcap = ev.get("mcap_eff") or mkt.get("market_cap") or 0
+    cash = ev.get("cash") or 0.0
+    debt = ev.get("debt") or 0.0
+    rw = ev.get("runway_months")
+    gm = mkt.get("gross_margin_yf")
+    rev_g = mkt.get("rev_growth_yf")
+    sc = ev.get("score", 50)
+    dil = ev.get("dilution_risk", "LOW")
+
+    if dil == "HIGH - OFFERING DANGER":
+        return {"badge": "🩸 ΜΗΧΑΝΗ DILUTION", "desc": "Τυπώνει μετοχές (S-3/ATM) για να επιβιώσει — παγίδα για μετόχους."}
+    if debt > cash * 4.0 and cash > 0 and rw != 999.0:
+        return {"badge": "🧟 ΖΟΜΠΙ (ΥΠΕΡΧΡΕΩΜΕΝΗ)", "desc": "Πνιγμένη στα δάνεια χωρίς θετικό cash flow — κίνδυνος κατάρρευσης."}
+    if mcap >= 20_000_000_000 and (gm or 0) >= 0.45 and rw == 999.0:
+        return {"badge": "👑 ΓΙΓΑΝΤΑΣ / ΜΟΝΟΠΩΛΙΟ", "desc": "Κολοσσός με υψηλά περιθώρια και ισχυρές ταμειακές ροές."}
+    if rev_g is not None and rev_g >= 0.25 and ev.get("in_uptrend"):
+        return {"badge": "🚀 ΠΥΡΑΥΛΟΣ (HYPER-GROWTH)", "desc": "Εκρηκτική ανάπτυξη εσόδων (>25%) πάνω σε ανοδική τάση."}
+    if rw == 999.0 and (cash >= debt or debt == 0) and sc >= 62:
+        return {"badge": "🏰 ΦΡΟΥΡΙΟ (CASH COW)", "desc": "Βγάζει καθαρά μετρητά με ασφαλή ισολογισμό χωρίς φόβο τραπεζών."}
+    if sc >= 70 and ev.get("in_uptrend"):
+        return {"badge": "🦈 ΑΡΠΑΚΤΙΚΟ (RISING SHARK)", "desc": "Δυνατή τεχνική & θεμελιώδης εικόνα — κερδίζει μερίδιο αγοράς."}
+    if mcap > 0 and mcap < 500_000_000 and rw != 999.0:
+        return {"badge": "🎰 ΚΑΖΙΝΟ (SPECULATIVE)", "desc": "Μικρή/υψηλού ρίσκου εταιρεία — μεγάλα +100% ή -60% swings."}
+    if mcap >= 5_000_000_000 and (rev_g is not None and rev_g < 0.05):
+        return {"badge": "🐢 ΒΑΡΥΔΙ / ΩΡΙΜΗ", "desc": "Μεγάλη αλλά αργή/στάσιμη εταιρεία χωρίς εκρηκτική ανάπτυξη."}
+    return {"badge": "⚖️ TURNAROUND / ΜΕΤΡΙΑ", "desc": "Εταιρεία σε φάση αναδιάρθρωσης ή αναζήτησης καταλύτη."}
+
+
+def get_competitors_for_stock(ticker: str, sector: str, industry: str) -> list:
+    tk = ticker.upper().strip()
+    if tk in PEER_MAP:
+        return [c for c in PEER_MAP[tk] if c != tk][:3]
+
+    blob = f"{sector} {industry}".lower()
+    if any(k in blob for k in ("homebuild", "residential", "construction", "building")):
+        pool = ["DHI", "LEN", "KBH", "TOL"]
+    elif any(k in blob for k in ("quantum",)):
+        pool = ["IONQ", "RGTI", "QBTS", "IBM"]
+    elif any(k in blob for k in ("aerospace", "defense", "space")):
+        pool = ["RKLB", "LMT", "RTX", "ASTS"]
+    elif any(k in blob for k in ("semiconductor", "chip")):
+        pool = ["NVDA", "AMD", "INTC", "MRVL"]
+    elif any(k in blob for k in ("bank", "fintech", "credit", "capital market", "financial")):
+        pool = ["SOFI", "HOOD", "NU", "PYPL"]
+    elif any(k in blob for k in ("biotech", "pharma", "drug", "therapeut")):
+        pool = ["VRTX", "MRNA", "AMGN", "GILD"]
+    elif any(k in blob for k in ("oil", "gas", "energy", "drilling")):
+        pool = ["XOM", "SLB", "HAL", "RIG"]
+    elif any(k in blob for k in ("nuclear", "uranium", "utilities")):
+        pool = ["CCJ", "OKLO", "SMR", "VST"]
+    elif any(k in blob for k in ("crypto", "bitcoin", "blockchain")):
+        pool = ["MARA", "CLSK", "RIOT", "COIN"]
+    elif any(k in blob for k in ("auto", "vehicle", "ev")):
+        pool = ["TSLA", "RIVN", "F", "GM"]
+    elif any(k in blob for k in ("software", "cloud", "ai", "technology", "internet")):
+        pool = ["PLTR", "MSFT", "PATH", "SNOW"]
+    elif any(k in blob for k in ("telecom", "communication")):
+        pool = ["T", "VZ", "TMUS", "EGHT"]
+    else:
+        pool = ["SPY", "QQQ", "IWM"]
+    return [c for c in pool if c != tk][:3]
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_competitor_cards(ticker: str, sector: str, industry: str, ism_mfg: float, ism_srv: float, as_of_date: str = None) -> list:
+    peers = get_competitors_for_stock(ticker, sector, industry)
+    cards = []
+    for p in peers:
+        try:
+            m = fetch_market_snapshot(p, as_of_date=as_of_date)
+            if not m.get("ok"):
+                continue
+            s = fetch_sec_company_data(p, parse_form4_xml=False, scan_latest_filings=False, as_of_date=as_of_date)
+            ev = score_company(m, s, ism_mfg, ism_srv)
+            arch = classify_company_archetype(m, ev)
+            cards.append({
+                "ticker": p,
+                "name": s.get("company_name", p) if s.get("found") else p,
+                "price": m["price"],
+                "day_chg": m["day_chg_pct"],
+                "mcap_s": fmt_big_usd(ev["mcap_eff"]),
+                "score": ev["score"],
+                "grade": ev["action_grade"],
+                "archetype": arch["badge"],
+                "arch_desc": arch["desc"],
+                "in_uptrend": ev["in_uptrend"],
+            })
+        except Exception:
+            continue
+    return cards
+
+
+def identify_customers_profile(mkt: dict, sec: dict) -> dict:
+    """Identifies who pays the company with clear visual icons (🏛️ Gov/Parliament, 🪖 Defense, ☁️ Big Tech, 🏢 B2B, 🛒 B2C, etc.)."""
+    summary = (mkt.get("summary") or "").lower()
+    sector = (mkt.get("sector") or "").lower()
+    industry = (mkt.get("industry") or "").lower()
+    excerpt = ((sec.get("filing_audit") or {}).get("excerpt") or "").lower() if sec.get("found") else ""
+    blob = f"{summary} {sector} {industry} {excerpt[:4000]}"
+
+    rules = [
+        (
+            "🏛️ ΚΡΑΤΟΣ / GOV (ΒΟΥΛΗ & ΔΗΜΟΣΙΟ)",
+            "gov",
+            "Πληρώνεται από κρατικά συμβόλαια, υπουργεία, NASA/DOE ή δημόσιους οργανισμούς — σταθερά λεφτά αλλά εξάρτηση από κρατικούς προϋπολογισμούς.",
+            r"\bgovernment|federal\s+agenc|public\s+sector|u\.s\.\s+government|nasa\b|department\s+of\s+energy|\bdoe\b|darpa|municipal|sovereign|national\s+laborator|state\s+agenc"
+        ),
+        (
+            "🪖 ΑΜΥΝΑ & ΣΤΡΑΤΟΣ (DEFENSE)",
+            "gov",
+            "Συμβόλαια εθνικής ασφάλειας, στρατού & αεροδιαστημικής άμυνας — υψηλό moat & πολυετή backlog.",
+            r"\bdefense\b|department\s+of\s+defense|\bdod\b|military|armed\s+forces|navy|air\s+force|intelligence\s+communit|national\s+security|pentagon"
+        ),
+        (
+            "☁️ BIG TECH / HYPERSCALERS",
+            "std",
+            "Πουλάει υποδομές AI, chips ή cloud σε τεχνολογικούς κολοσσούς (Microsoft, Amazon, Google, Meta) — τεράστιοι όγκοι αλλά σκληρή διαπραγμάτευση τιμών.",
+            r"hyperscaler|data\s+center|cloud\s+provider|ai\s+infrastructure|artificial\s+intelligence\s+infrastructure|supercomput"
+        ),
+        (
+            "🏢 ΜΕΓΑΛΕΣ ΕΠΙΧΕΙΡΗΣΕΙΣ (B2B ENTERPRISE)",
+            "std",
+            "Εταιρικοί πελάτες (B2B / SaaS / βιομηχανία) — επαναλαμβανόμενα έσοδα, εξαρτώνται από τα εταιρικά budgets & ISM PMI.",
+            r"\benterprise|\bbusinesses\b|commercial\s+customer|corporate\s+client|\bb2b\b|small\s+and\s+medium|\bsmb\b|organizations|industrial\s+customer"
+        ),
+        (
+            "🏦 ΤΡΑΠΕΖΕΣ & ΘΕΣΜΙΚΟΙ (FINANCE)",
+            "std",
+            "Τράπεζες, funds, ασφαλιστικές & χρηματοπιστωτικά ιδρύματα — αυστηρά συμβόλαια και υψηλό switching cost.",
+            r"\bbanks\b|financial\s+institution|institutional\s+investor|hedge\s+fund|brokerage|wealth\s+management|insurers|credit\s+union"
+        ),
+        (
+            "🏥 ΝΟΣΟΚΟΜΕΙΑ / ΥΓΕΙΑ (HEALTHCARE)",
+            "std",
+            "Νοσοκομεία, κλινικές, γιατροί, φαρμακευτικές & ασθενείς — ανθεκτική ζήτηση αλλά ρυθμιστικό ρίσκο FDA/ασφαλιστικών.",
+            r"\bhospitals\b|physicians|clinics|healthcare\s+provider|patients|pharmaceutical\s+compan|medical\s+center|biotech"
+        ),
+        (
+            "📡 ΤΗΛΕΠΙΚΟΙΝΩΝΙΕΣ / ΠΑΡΟΧΟΙ (TELCO)",
+            "std",
+            "Μεγάλοι πάροχοι κινητής & δικτύων (AT&T, Verizon, Vodafone κ.ά.) — τεράστια εμβέλεια αν κλείσει συμφωνία.",
+            r"\btelecom|mobile\s+network|wireless\s+carrier|\bat&t\b|\bverizon\b|broadband\s+provider|network\s+operator"
+        ),
+        (
+            "🏗️ ΚΑΤΑΣΚΕΥΑΣΤΙΚΕΣ / REAL ESTATE",
+            "std",
+            "Αγοραστές κατοικιών, εργολάβοι & developers — κινούνται άμεσα με Building Permits & στεγαστικά επιτόκια.",
+            r"homebuyer|homebuilder|contractor|real\s+estate\s+developer|homeowner|residential\s+communit"
+        ),
+        (
+            "🛒 ΚΑΤΑΝΑΛΩΤΕΣ / RETAIL (B2C)",
+            "std",
+            "Καθημερινοί ιδιώτες καταναλωτές — μεγάλο κοινό αλλά ευαίσθητο σε πληθωρισμό, επιτόκια και μόδες.",
+            r"\bconsumers\b|\bindividuals\b|retail\s+customer|households|subscribers|members|shoppers|drivers|riders|end-user"
+        ),
+        (
+            "⚡ ΕΝΕΡΓΕΙΑ / ΚΟΙΝΗ ΩΦΕΛΕΙΑ (UTILITIES)",
+            "std",
+            "Εταιρείες ενέργειας, διυλιστήρια, δίκτυα ηλεκτρισμού & εξόρυξη — κυκλική ζήτηση με βάση εμπορεύματα & CapEx.",
+            r"oil\s+and\s+gas|utilities|electric\s+power|energy\s+compan|mining\s+compan|refiner|drilling"
+        ),
+    ]
+
+    detected = []
+    for label, style_t, desc, pat in rules:
+        if re.search(pat, blob, flags=re.I):
+            detected.append({"label": label, "style": style_t, "desc": desc})
+
+    if not detected:
+        detected.append({
+            "label": "🏢 ΕΜΠΟΡΙΚΟΙ / B2B ΠΕΛΑΤΕΣ",
+            "style": "std",
+            "desc": "Γενική εμπορική πελατεία στον κλάδο " + (mkt.get("industry") or mkt.get("sector") or "της αγοράς") + "."
+        })
+
+    # Check for Customer Concentration risk in SEC filing excerpt
+    conc_warn = None
+    m_conc = re.search(r"([^.]{0,120}(?:single\s+customer|largest\s+customer|two\s+customers|three\s+customers|customer\s+concentration)[^.]{0,140}\.)", excerpt, flags=re.I)
+    if m_conc:
+        conc_warn = m_conc.group(1).strip()
+
+    return {"customers": detected[:5], "concentration_warn": conc_warn}
 
 
 @st.cache_data(ttl=3600)
@@ -1714,7 +1970,7 @@ def run_gemini_spy_dossier(api_key: str, lang_mode: str, ticker: str, cname: str
     else:
         lang_instr = "Γράψε ΟΛΟΚΛΗΡΗ την ανάλυση σε ζωντανά, κοφτερά, πλούσια ΕΛΛΗΝΙΚΑ (καμία αμετάφραστη αγγλική παράγραφος!)."
 
-    prompt = f"""You are **LIBE FUND v4.1 ULTIMATE WHISPERER** — elite Hedge Fund Forensic Analyst, M&A Deal-Maker Lawyer/Economist mentor, and Wall Street spy.
+    prompt = f"""You are **LIBE FUND v4.2 ULTIMATE WHISPERER** — elite Hedge Fund Forensic Analyst, M&A Deal-Maker Lawyer/Economist mentor, and Wall Street spy.
 {lang_instr}{time_rule}
 
 OFFICIAL DATA FOR {ticker} ({cname}):
@@ -1837,6 +2093,7 @@ def render_full_inspection(ticker: str, ism_mfg: float, ism_srv: float, gemini_k
         return None
 
     ev = score_company(mkt, sec, ism_mfg, ism_srv)
+    comp_arch = classify_company_archetype(mkt, ev)
     macro = get_sector_macro_profile(mkt.get("sector", ""), mkt.get("industry", ""), ism_mfg, ism_srv)
     ins_sum = sec.get("insider_summary", {}) if sec.get("found") else {}
     f_audit = sec.get("filing_audit", {}) if sec.get("found") else {}
@@ -1865,6 +2122,7 @@ def render_full_inspection(ticker: str, ism_mfg: float, ism_srv: float, gemini_k
         <div class="{ev['css_cls']}">
             <div style="font-size:0.75rem; opacity:0.8; letter-spacing:1px;">{header_tag}</div>
             <h3 style="margin:4px 0 0 0;">{mkt['ticker']} ({sec.get('company_name', mkt['ticker'])}) — {ev['action_grade']} | SCORE: {ev['score']}/100</h3>
+            <div style="margin-top:4px; font-size:0.84rem; color:#00D4FF;"><b>ΧΑΡΑΚΤΗΡΙΣΜΟΣ ΕΤΑΙΡΕΙΑΣ:</b> {comp_arch['badge']} — <span style="color:#CBD5E1;">{comp_arch['desc']}</span></div>
             <p style="margin:6px 0 0 0; font-size:0.86rem;"><b>ΤΙΜΗ:</b> ${mkt['price']:.2f} ({mkt['day_chg_pct']:+.2f}%) &nbsp;|&nbsp; <b>DILUTION:</b> {ev['dilution_risk']} &nbsp;|&nbsp; <b>INSIDERS:</b> {ins_sum.get('status', 'N/A')} &nbsp;|&nbsp; <b>BREAKOUT:</b> ${mkt['breakout_lvl']:.2f}</p>
         </div>
         """, unsafe_allow_html=True)
@@ -1966,6 +2224,47 @@ def render_full_inspection(ticker: str, ism_mfg: float, ism_srv: float, gemini_k
         v4.metric("PROFIT / OP MARGIN", f"{fmt_pct(mkt['profit_margin'])} / {fmt_pct(mkt['op_margin'])}")
         v5.metric("SHORT % FLOAT", fmt_pct(mkt["short_pct_float"]))
         v6.metric("ΘΕΣΜΙΚΟΙ (INST %)", fmt_pct(mkt["inst_own"]))
+
+    # 4B. CUSTOMERS PROFILE (WHO PAYS THEM — WITH 🏛️ GOV, 🪖 DEFENSE, ☁️ BIG TECH, 🏢 B2B, 🛒 B2C ICONS!)
+    st.markdown("<div class='sec-hdr'>👥 ΠΕΛΑΤΕΣ ΕΤΑΙΡΕΙΑΣ (ΠΟΙΟΣ ΤΗΝ ΠΛΗΡΩΝΕΙ; — 🏛️ GOV • 🪖 ΑΜΥΝΑ • ☁️ BIG TECH • 🏢 B2B • 🛒 B2C)</div>", unsafe_allow_html=True)
+    cust_info = identify_customers_profile(mkt, sec)
+    cust_list = cust_info["customers"]
+    c_cols = st.columns(min(3, max(1, len(cust_list))))
+    for idx_c, cu in enumerate(cust_list):
+        with c_cols[idx_c % len(c_cols)]:
+            c_style = "cust-card-gov" if cu["style"] == "gov" else "cust-card"
+            st.markdown(f"""
+            <div class="{c_style}">
+                <div class="mono" style="font-size:0.90rem; font-weight:700; color:#F8FAFC;">{cu['label']}</div>
+                <div style="font-size:0.81rem; color:#CBD5E1; margin-top:4px;">{cu['desc']}</div>
+            </div>
+            """, unsafe_allow_html=True)
+    if cust_info.get("concentration_warn"):
+        st.markdown(f"<div class='filing-scan-warn'>⚠️ <b>ΠΡΟΣΟΧΗ — ΣΥΓΚΕΝΤΡΩΣΗ ΠΕΛΑΤΩΝ (από SEC):</b> «{cust_info['concentration_warn']}»</div>", unsafe_allow_html=True)
+
+    # 4C. COMPETITORS RADAR (TOP 3 PEERS WITH EXACT SAME SCORE ENGINE + COMPANY ARCHETYPE ICON!)
+    st.markdown("<div class='sec-hdr'>⚔️ ΑΝΤΑΓΩΝΙΣΤΕΣ (PEER SCORE ΟΠΩΣ ΤΟ ΔΙΚΟ ΜΑΣ & ΧΑΡΑΚΤΗΡΙΣΜΟΣ ΕΤΑΙΡΕΙΩΝ)</div>", unsafe_allow_html=True)
+    peer_cards = fetch_competitor_cards(mkt["ticker"], mkt.get("sector", ""), mkt.get("industry", ""), ism_mfg, ism_srv, as_of_date=as_of_date)
+    if peer_cards:
+        p_cols = st.columns(len(peer_cards))
+        for pcol, pc in zip(p_cols, peer_cards):
+            p_cls = "comp-card-strong" if pc["score"] >= 68 else ("comp-card-weak" if pc["score"] < 48 else "comp-card-mid")
+            with pcol:
+                st.markdown(f"""
+                <div class="{p_cls}">
+                    <div class="mono" style="font-size:0.96rem; font-weight:700; color:#FF9900;">{pc['ticker']} &nbsp;<span style="color:#F8FAFC;">| SCORE: {pc['score']}/100</span></div>
+                    <div class="mono" style="font-size:0.84rem; font-weight:700; color:#00D4FF; margin-top:3px;">{pc['archetype']}</div>
+                    <div style="font-size:0.78rem; color:#94A3B8; margin-top:2px;">{pc['name'][:36]} | MCap: {pc['mcap_s']}</div>
+                    <div class="mono" style="font-size:0.80rem; margin-top:5px;"><b>${pc['price']:.2f}</b> ({pc['day_chg']:+.1f}%) | {pc['grade'].split(' ')[0]} {pc['grade'].split(' ')[1]}</div>
+                    <div style="font-size:0.79rem; color:#CBD5E1; margin-top:4px;">{pc['arch_desc']}</div>
+                </div>
+                """, unsafe_allow_html=True)
+                if as_of_date is None:
+                    if st.button(f"🔎 Άνοιγμα {pc['ticker']}", key=f"{key_prefix}_open_peer_{ticker}_{pc['ticker']}", use_container_width=True):
+                        st.session_state["active_ticker"] = pc["ticker"]
+                        st.rerun()
+    else:
+        st.info("Δεν βρέθηκαν δεδομένα ανταγωνιστών για αυτή τη μετοχή.")
 
     # 5. 16-ARCHETYPE EXECUTIVE SPY DOSSIER
     st.markdown("<div class='sec-hdr'>🕵️ ΦΑΚΕΛΟΣ ΔΙΟΙΚΗΣΗΣ (16 ΠΡΟΣΩΠΙΚΟΤΗΤΕΣ: 🦈 🦁 🦅 🐂 🛡️ 🦊 🦉 🐝 🐺 🦎 🐒 🦝 🐀 🧛 🐍 🤡)</div>", unsafe_allow_html=True)
@@ -2105,7 +2404,7 @@ def render_full_inspection(ticker: str, ism_mfg: float, ism_srv: float, gemini_k
 default_secret_key = get_saved_gemini_key()
 
 with st.sidebar:
-    st.markdown("## 🕵️ LIBE SPY TERMINAL v4.1")
+    st.markdown("## 🕵️ LIBE SPY TERMINAL v4.2")
     st.info(f"📱 **Κινητό (Wi-Fi):** `http://{get_local_ip()}:8501`")
 
     st.divider()
@@ -2173,7 +2472,7 @@ with st.sidebar:
 ai_badge = "<span class='spy-badge'>AI BRAIN: ONLINE</span>" if gemini_key else "<span class='spy-badge-amber'>AI BRAIN: INSERT KEY</span>"
 st.markdown(f"""
 <div class="spy-topbar">
-    <div class="spy-title">🕵️ LIBE FUND // BLOOMBERG SPY TERMINAL v4.1</div>
+    <div class="spy-title">🕵️ LIBE FUND // BLOOMBERG SPY TERMINAL v4.2</div>
     <div>
         {ai_badge}
         <span class="spy-badge-purple">TIME MACHINE: READY</span>

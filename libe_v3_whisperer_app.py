@@ -22,7 +22,7 @@ warnings.filterwarnings("ignore")
 # PAGE CONFIG & CLASSIFIED BLOOMBERG-FOR-SPIES TERMINAL STYLING (v4.0)
 # ==============================================================================
 st.set_page_config(
-    page_title="LIBE INTEL // BLOOMBERG SPY TERMINAL v4.0",
+    page_title="LIBE INTEL // BLOOMBERG SPY TERMINAL v4.1",
     page_icon="🕵️",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -113,6 +113,18 @@ st.markdown("""
         border-radius: 6px; padding: 12px 15px; margin-top: 6px; margin-bottom: 12px;
         font-size: 0.87rem; line-height: 1.55;
     }
+    
+    .short-plan-box {
+        background: linear-gradient(135deg, #2D0610 0%, #17050B 100%);
+        border: 2px solid #FF3355; border-left: 6px solid #FF0044;
+        border-radius: 6px; padding: 13px 16px; margin-bottom: 12px;
+        font-family: 'JetBrains Mono', monospace; font-size: 0.87rem; color: #FFE4E6;
+    }
+    .debt-intel-box {
+        background-color: #161024; border: 1px solid #F59E0B; border-left: 5px solid #F59E0B;
+        border-radius: 6px; padding: 12px 15px; margin-bottom: 12px; color: #FEF3C7; font-size: 0.86rem;
+    }
+
     .execution-box {
         background-color: #0A1422; border: 1px solid #FF9900; border-left: 5px solid #FF9900;
         border-radius: 6px; padding: 13px 16px; margin-bottom: 12px;
@@ -203,7 +215,7 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-SEC_HEADERS = {"User-Agent": "LibeFundSpyTerminal/4.0 (contact: research@libefund.local)"}
+SEC_HEADERS = {"User-Agent": "LibeFundSpyTerminal/4.1 (contact: research@libefund.local)"}
 WATCHLIST_FILE = "whisperer_watchlist.json"
 DILUTION_FORMS = {"S-3", "S-3/A", "424B5", "S-1", "S-1/A", "F-3", "F-3/A", "424B4", "RW"}
 
@@ -681,6 +693,97 @@ def scan_filing_text_for_suspects(text: str) -> dict:
     return {"red_hits": red_hits, "green_hits": green_hits, "snippets": snippets[:4]}
 
 
+def extract_debt_and_8k_intel(text: str) -> dict:
+    """Extracts concrete debt maturity years, loan facilities, interest rates & covenants directly from 10-Q/10-K/8-K text."""
+    if not text:
+        return {"maturities": [], "rates": [], "facilities": [], "years_found": []}
+    # Split into rough sentences
+    sents = re.split(r'(?<=[.!?])\s+', text)
+    mat_hits, rate_hits, fac_hits = [], [], []
+    years_set = set()
+
+    mat_re = re.compile(r'(?:due\s+(?:in\s+)?20[2-3]\d|matur(?:e[sd]?|ing|ity)\s+(?:in\s+|on\s+|date\s+)?(?:[A-Za-z]+\s+\d{1,2},?\s+)?20[2-3]\d|repayable\s+in\s+20[2-3]\d)', re.I)
+    rate_re = re.compile(r'(?:\d+(?:\.\d+)?%\s*(?:senior|convertible|term|notes|interest|per\s+annum)|SOFR\s*\+\s*\d+(?:\.\d+)?%?|weighted[- ]average\s+interest\s+rate\s+of\s+\d+(?:\.\d+)?%)', re.I)
+    fac_re = re.compile(r'(?:credit\s+facility|revolving\s+credit|term\s+loan|senior\s+(?:secured\s+|unsecured\s+)?notes|convertible\s+(?:senior\s+)?notes|covenant)', re.I)
+
+    for s in sents:
+        s_clean = s.strip()
+        if len(s_clean) < 35 or len(s_clean) > 360:
+            continue
+        if mat_re.search(s_clean):
+            for y in re.findall(r'20[2-3]\d', s_clean):
+                years_set.add(y)
+            if len(mat_hits) < 4:
+                mat_hits.append(s_clean)
+        elif rate_re.search(s_clean) and len(rate_hits) < 3:
+            rate_hits.append(s_clean)
+        elif fac_re.search(s_clean) and ("$" in s_clean or "million" in s_clean.lower() or "billion" in s_clean.lower()) and len(fac_hits) < 3:
+            fac_hits.append(s_clean)
+
+    return {
+        "maturities": mat_hits,
+        "rates": rate_hits,
+        "facilities": fac_hits,
+        "years_found": sorted(list(years_set)),
+    }
+
+
+def build_short_plan(mkt: dict, ev: dict) -> dict:
+    """Computes a disciplined Margin Short-Selling plan (Entry, Stop-Loss, TP1, TP2, Squeeze Risk) for collapsing stocks > $7."""
+    px = mkt["price"]
+    atr = mkt.get("atr14") or (px * 0.05)
+    ema20 = mkt.get("ema20") or px
+    ema50 = mkt.get("ema50") or px
+    sup = mkt.get("support_lvl") or (px * 0.92)
+    low_9m = mkt.get("low_9m") or (px * 0.70)
+
+    # Short Score (0-100): higher = more doomed
+    sh_score = 100 - ev["score"]
+    if not ev["in_uptrend"]:
+        sh_score += 12
+    if ev["dilution_risk"] == "HIGH - OFFERING DANGER":
+        sh_score += 12
+    if ev["debt"] > ev["cash"] * 3 and ev["cash"] > 0:
+        sh_score += 8
+    sh_score = int(max(0, min(100, sh_score)))
+
+    # Entry: if already below EMA20 & EMA50, short now or on breakdown below support
+    entry_px = px if (not mkt["above_ema20"] and not mkt["above_ema50"]) else sup
+    # Strict Stop-Loss above EMA20 or 1.5x ATR (never let a short run away!)
+    sl_px = round(max(entry_px * 1.04, min(max(ema20 * 1.02, entry_px + 1.5 * atr), entry_px * 1.18)), 2)
+    risk_per_sh = max(0.05, sl_px - entry_px)
+
+    tp1_px = round(max(0.50, entry_px - 2.0 * risk_per_sh), 2)
+    tp2_px = round(max(0.25, min(low_9m, entry_px - 3.5 * risk_per_sh)), 2)
+    tp1_pct = (entry_px - tp1_px) / entry_px * 100.0
+    tp2_pct = (entry_px - tp2_px) / entry_px * 100.0
+    sl_pct = (sl_px - entry_px) / entry_px * 100.0
+
+    # Short Squeeze Danger Check
+    sp_flt = mkt.get("short_pct_float")
+    if sp_flt is not None and sp_flt >= 0.20:
+        squeeze_warn = f"🚨 ΥΨΗΛΟΣ ΚΙΝΔΥΝΟΣ SHORT SQUEEZE (Short Float: {sp_flt*100:.1f}%) — Μόνο μικρό μέγεθος & αυστηρό SL!"
+    elif sp_flt is not None and sp_flt >= 0.12:
+        squeeze_warn = f"⚠️ Μέτριος κίνδυνος Short Squeeze (Short Float: {sp_flt*100:.1f}%)."
+    else:
+        squeeze_warn = "✅ Χαμηλός κίνδυνος Short Squeeze — καθαρότερη πτωτική κίνηση."
+
+    why_dying = "; ".join(ev["red_flags"][:3]) if ev["red_flags"] else "Αδύναμα θεμελιώδη & πτωτική τάση."
+    return {
+        "short_score": sh_score,
+        "entry": round(entry_px, 2),
+        "sl": sl_px,
+        "sl_pct": sl_pct,
+        "tp1": tp1_px,
+        "tp1_pct": tp1_pct,
+        "tp2": tp2_px,
+        "tp2_pct": tp2_pct,
+        "squeeze_warn": squeeze_warn,
+        "why_dying": why_dying,
+    }
+
+
+
 @st.cache_data(ttl=3600)
 def fetch_sec_company_data(ticker: str, parse_form4_xml: bool = True, scan_latest_filings: bool = False, as_of_date: str = None) -> dict:
     """Fetches SEC filings & XBRL facts strictly <= as_of_date when in Time Machine mode (ZERO LOOK-AHEAD!)."""
@@ -815,12 +918,20 @@ def fetch_sec_company_data(ticker: str, parse_form4_xml: bool = True, scan_lates
                 combined_text += f"\n--- {latest_interim['form']} ({latest_interim['date']}) ---\n" + t1
                 scanned_labels.append(f"{latest_interim['form']} ({latest_interim['date']})")
         if latest_annual:
-            t2 = fetch_sec_filing_text(latest_annual["url"], max_chars=7000)
+            t2 = fetch_sec_filing_text(latest_annual["url"], max_chars=9000)
             if t2:
                 combined_text += f"\n--- {latest_annual['form']} ({latest_annual['date']}) ---\n" + t2
                 scanned_labels.append(f"{latest_annual['form']} ({latest_annual['date']})")
+        if recent_events:
+            ev0 = recent_events[0]
+            if not latest_interim or ev0["url"] != latest_interim["url"]:
+                t3 = fetch_sec_filing_text(ev0["url"], max_chars=5000)
+                if t3:
+                    combined_text += f"\n--- {ev0['form']} ({ev0['date']}) ---\n" + t3
+                    scanned_labels.append(f"{ev0['form']} ({ev0['date']})")
         res_scan = scan_filing_text_for_suspects(combined_text)
-        filing_audit = {**res_scan, "excerpt": combined_text[:13000], "scanned_doc": " + ".join(scanned_labels)}
+        debt_intel = extract_debt_and_8k_intel(combined_text)
+        filing_audit = {**res_scan, "debt_intel": debt_intel, "excerpt": combined_text[:14000], "scanned_doc": " + ".join(scanned_labels)}
 
     us_gaap = facts.get("facts", {}).get("us-gaap", {})
     dei = facts.get("facts", {}).get("dei", {})
@@ -1545,10 +1656,15 @@ def generate_local_boardroom_sim(mkt: dict, sec: dict, ev: dict, macro: dict, is
             f"- ⚖️ **Μετάφραση Δικηγόρου/Οικονομολόγου:** *Οι νομικές υποσημειώσεις στο {f_doc} δείχνουν πού πονάει στ' αλήθεια η εταιρεία.*"
         )
     elif ev["debt"] > ev["cash"] * 3.0 and ev["cash"] > 0:
+        d_int = (f_audit.get("debt_intel") or {})
+        yrs = ", ".join(d_int.get("years_found") or [])
+        mat_quote = d_int["maturities"][0][:180] if d_int.get("maturities") else ""
+        yr_txt = f" Με λήξεις δανείων στα έτη **{yrs}**" if yrs else ""
         lines.append(
             f"\n**{cfo_p['animal']} {cfo_p['name']} ({cfo_p['title']})** *(χτυπάει νευρικά το στυλό κοιτώντας το χρέος)*:\n"
-            f"> «Έχουμε **{cash_s} μετρητά** και **{debt_s} χρέος**! "
-            + ("Ευτυχώς το Operating Cash Flow είναι θετικό (CF+) και κρατάει τις τράπεζες ήρεμες.»\n" if ev["runway_months"] == 999.0 else "Χωρίς CF+, οι τράπεζες θα ζητήσουν σκληρούς όρους ή warrants.»\n")
+            f"> «Έχουμε **{cash_s} μετρητά** και **{debt_s} χρέος**!{yr_txt}, "
+            + ("ευτυχώς το Operating Cash Flow είναι θετικό (CF+) και κρατάει τις τράπεζες ήρεμες.»\n" if ev["runway_months"] == 999.0 else "χωρίς CF+, οι τράπεζες θα ζητήσουν σκληρούς όρους ή warrants.»\n")
+            + (f"- 📑 **Απόσπασμα Δανείου από {f_doc}:** *«{mat_quote}...»*" if mat_quote else "")
         )
     elif f_greens:
         lines.append(
@@ -1598,7 +1714,7 @@ def run_gemini_spy_dossier(api_key: str, lang_mode: str, ticker: str, cname: str
     else:
         lang_instr = "Γράψε ΟΛΟΚΛΗΡΗ την ανάλυση σε ζωντανά, κοφτερά, πλούσια ΕΛΛΗΝΙΚΑ (καμία αμετάφραστη αγγλική παράγραφος!)."
 
-    prompt = f"""You are **LIBE FUND v4.0 ULTIMATE WHISPERER** — elite Hedge Fund Forensic Analyst, M&A Deal-Maker Lawyer/Economist mentor, and Wall Street spy.
+    prompt = f"""You are **LIBE FUND v4.1 ULTIMATE WHISPERER** — elite Hedge Fund Forensic Analyst, M&A Deal-Maker Lawyer/Economist mentor, and Wall Street spy.
 {lang_instr}{time_rule}
 
 OFFICIAL DATA FOR {ticker} ({cname}):
@@ -1777,12 +1893,26 @@ def render_full_inspection(ticker: str, ism_mfg: float, ism_srv: float, gemini_k
         else:
             st.markdown(f"<div class='intel-box mono' style='font-size:0.78rem;'>⏳ <b>TIME MACHINE</b><br>Ημερομηνία:<br><b>{mkt['last_bar_date']}</b></div>", unsafe_allow_html=True)
 
-    # 2. TACTICAL EXECUTION BOX + RED FLAG IMPACT EXPLANATION!
+    # 2. TACTICAL EXECUTION BOX + SHORT PLAN (IF CORPSE > $7) + RED FLAG IMPACT!
     st.markdown(f"""
     <div class="execution-box">
         <b>🎯 ΟΔΗΓΟΣ ΕΚΤΕΛΕΣΗΣ (ΠΩΣ & ΠΟΥ ΜΠΑΙΝΩ):</b> {ev['exec_mode']}
     </div>
     """, unsafe_allow_html=True)
+
+    if ev["action_grade"].startswith("🔴") and mkt["price"] >= 7.0:
+        sp = build_short_plan(mkt, ev)
+        st.markdown(f"""
+        <div class="short-plan-box">
+            <b>💀 ΠΛΑΝΟ SHORT ME MARGIN (ΠΤΩΜΑ &gt; $7 | SHORT SCORE: {sp['short_score']}/100):</b><br>
+            • <b>Short Entry:</b> <code>${sp['entry']:.2f}</code> &nbsp;|&nbsp;
+              <b>🛑 Stop-Loss (SL):</b> <code>${sp['sl']:.2f}</code> (<code>+{sp['sl_pct']:.1f}%</code> ρίσκο) &nbsp;|&nbsp;
+              <b>🎯 Target 1 (1:2):</b> <code>${sp['tp1']:.2f}</code> (<code>-{sp['tp1_pct']:.1f}%</code>) &nbsp;|&nbsp;
+              <b>🎯 Target 2 (1:3.5):</b> <code>${sp['tp2']:.2f}</code> (<code>-{sp['tp2_pct']:.1f}%</code>)<br>
+            • <b>Γιατί πάει για φούντο:</b> {sp['why_dying']}<br>
+            • <b>Έλεγχος Squeeze:</b> {sp['squeeze_warn']}
+        </div>
+        """, unsafe_allow_html=True)
 
     if ev["red_impacts"]:
         veto_line = f"<br><b>⛔ ΕΠΙΔΡΑΣΗ ΣΤΟ BUY:</b> {ev['buy_blocked_by']}" if ev["buy_blocked_by"] else "<br><b>✅ ΕΠΙΔΡΑΣΗ ΣΤΟ BUY:</b> Τα παρακάτω Red Flags έκοψαν πόντους, αλλά ΔΕΝ μπλόκαραν εντελώς την αγορά."
@@ -1883,6 +2013,22 @@ def render_full_inspection(ticker: str, ism_mfg: float, ism_srv: float, gemini_k
     else:
         st.info("Δεν βρέθηκε κείμενο SEC filing για αυτή την ημερομηνία.")
 
+    # 7B. AUTOMATED DEBT MATURITIES, INTEREST RATES & 8-K EXTRACTOR (NO MORE MANUAL 10-K DIGGING!)
+    d_intel = f_audit.get("debt_intel") or {}
+    if ev["debt"] > 0 and (d_intel.get("maturities") or d_intel.get("rates") or d_intel.get("facilities") or sec.get("recent_events")):
+        yr_badge = f"Έτη Λήξης που εντοπίστηκαν: <b>{', '.join(d_intel['years_found'])}</b>" if d_intel.get("years_found") else "Εξαγωγή όρων δανεισμού & 8-K"
+        parts = [f"<b>🏦 ΑΥΤΟΜΑΤΗ ΕΞΑΓΩΓΗ ΧΡΕΟΥΣ, ΛΗΞΕΩΝ & 8-K ({f_audit.get('scanned_doc', 'SEC')}):</b> {yr_badge}"]
+        for mline in (d_intel.get("maturities") or [])[:3]:
+            parts.append(f"• <b>Λήξη Δανείου:</b> {mline}")
+        for rline in (d_intel.get("rates") or [])[:2]:
+            parts.append(f"• <b>Επιτόκιο / Ομόλογο:</b> {rline}")
+        for fline in (d_intel.get("facilities") or [])[:2]:
+            parts.append(f"• <b>Πιστωτική Γραμμή / Covenant:</b> {fline}")
+        if sec.get("recent_events"):
+            ev_list = " | ".join([f"{e['form']} ({e['date']}: {e['desc'][:40]})" for e in sec["recent_events"][:3]])
+            parts.append(f"• <b>Τελευταία 8-K / 6-K:</b> {ev_list}")
+        st.markdown("<div class='debt-intel-box'>" + "<br>".join(parts) + "</div>", unsafe_allow_html=True)
+
     # 8. FORM 4 INSIDER AUDIT — NOW WITH PERSONALITY CHARACTER BADGE FOR EVERY INSIDER!
     st.markdown("<div class='sec-hdr'>🔍 ΕΛΕΓΧΟΣ ΥΠΟΠΤΩΝ ΚΙΝΗΣΕΩΝ INSIDERS (SEC FORM 4 XML + ΧΑΡΑΚΤΗΡΕΣ)</div>", unsafe_allow_html=True)
     ist = ins_sum.get("status", "NEUTRAL")
@@ -1959,7 +2105,7 @@ def render_full_inspection(ticker: str, ism_mfg: float, ism_srv: float, gemini_k
 default_secret_key = get_saved_gemini_key()
 
 with st.sidebar:
-    st.markdown("## 🕵️ LIBE SPY TERMINAL v4.0")
+    st.markdown("## 🕵️ LIBE SPY TERMINAL v4.1")
     st.info(f"📱 **Κινητό (Wi-Fi):** `http://{get_local_ip()}:8501`")
 
     st.divider()
@@ -2027,7 +2173,7 @@ with st.sidebar:
 ai_badge = "<span class='spy-badge'>AI BRAIN: ONLINE</span>" if gemini_key else "<span class='spy-badge-amber'>AI BRAIN: INSERT KEY</span>"
 st.markdown(f"""
 <div class="spy-topbar">
-    <div class="spy-title">🕵️ LIBE FUND // BLOOMBERG SPY TERMINAL v4.0</div>
+    <div class="spy-title">🕵️ LIBE FUND // BLOOMBERG SPY TERMINAL v4.1</div>
     <div>
         {ai_badge}
         <span class="spy-badge-purple">TIME MACHINE: READY</span>
@@ -2143,6 +2289,37 @@ with tab_scan:
                 if not clean_top:
                     clean_top = res_df["Ticker"].head(3).tolist()
                 st.session_state["autohunt_top3"] = clean_top
+
+                # Also hunt 💀 TOP 3 ΠΤΩΜΑΤΑ (SHORT TARGETS > $7) from the worst downtrending stocks!
+                corpse_candidates = []
+                for m_all in [x[1] for x in tech_hits] + [fetch_market_snapshot(tk_c) for tk_c in ["RIVN", "SNAP", "INTC", "PLUG", "RGTI", "MARA", "SMCI", "UPST", "PATH", "BBAI"] if tk_c not in [z[1]["ticker"] for z in tech_hits]]:
+                    try:
+                        if not m_all or not m_all.get("ok") or m_all["price"] < 7.0:
+                            continue
+                        if m_all["above_ema50"] and m_all["above_ema20"]:
+                            continue  # Skip strong uptrends for shorting!
+                        s_c = fetch_sec_company_data(m_all["ticker"], parse_form4_xml=False, scan_latest_filings=False)
+                        ev_c = score_company(m_all, s_c, ism_mfg, ism_srv)
+                        if ev_c["score"] <= 58 or ev_c["action_grade"].startswith("🔴"):
+                            sp_c = build_short_plan(m_all, ev_c)
+                            corpse_candidates.append({
+                                "Ticker": m_all["ticker"],
+                                "Τιμή ($)": round(m_all["price"], 2),
+                                "Short Score": sp_c["short_score"],
+                                "Ετυμηγορία": ev_c["action_grade"],
+                                "Short Entry ($)": sp_c["entry"],
+                                "🛑 Stop-Loss ($)": sp_c["sl"],
+                                "🎯 Target 1 ($)": sp_c["tp1"],
+                                "🎯 Target 2 ($)": sp_c["tp2"],
+                                "Squeeze Risk": "🚨 HIGH" if "ΥΨΗΛΟΣ" in sp_c["squeeze_warn"] else ("⚠️ MED" if "Μέτριος" in sp_c["squeeze_warn"] else "✅ LOW"),
+                                "Γιατί Καταρρέει": sp_c["why_dying"][:70],
+                            })
+                    except Exception:
+                        continue
+                if corpse_candidates:
+                    c_df = pd.DataFrame(corpse_candidates).drop_duplicates("Ticker").sort_values("Short Score", ascending=False).head(5).reset_index(drop=True)
+                    st.session_state["corpse_df"] = c_df
+                    st.session_state["corpse_top3"] = c_df["Ticker"].head(3).tolist()
         else:
             st.warning("Καμία μετοχή δεν πέρασε τα φίλτρα τιμής/όγκου.")
 
@@ -2163,10 +2340,19 @@ with tab_scan:
 
     if st.session_state.get("autohunt_top3"):
         st.divider()
-        st.markdown("<div class='sec-hdr'>⚡ AUTO-HUNT TOP 3 — ΠΛΗΡΕΙΣ ΦΑΚΕΛΟΙ ΛΑΒΡΑΚΙΩΝ</div>", unsafe_allow_html=True)
+        st.markdown("<div class='sec-hdr'>⚡ AUTO-HUNT TOP 3 — ΠΛΗΡΕΙΣ ΦΑΚΕΛΟΙ ΛΑΒΡΑΚΙΩΝ (LONG)</div>", unsafe_allow_html=True)
         for rank, tk3 in enumerate(st.session_state["autohunt_top3"], 1):
             with st.expander(f"🏆 #{rank} ΛΑΒΡΑΚΙ: {tk3} — Πάτα για Πλήρη Spy Φάκελο", expanded=(rank == 1)):
                 render_full_inspection(tk3, ism_mfg, ism_srv, gemini_key, lang_mode, key_prefix=f"ah{rank}")
+
+    if st.session_state.get("corpse_df") is not None and not st.session_state["corpse_df"].empty:
+        st.divider()
+        st.markdown("<div class='sec-hdr'>💀 TOP ΠΤΩΜΑΤΑ — SHORT TARGETS ΜΕ MARGIN (ΤΙΜΗ &gt; $7, ΠΤΩΤΙΚΗ ΤΑΣΗ &amp; ΚΑΤΑΡΡΕΥΣΗ)</div>", unsafe_allow_html=True)
+        st.caption("⚠️ Στο Short με Margin η ζημιά είναι θεωρητικά απεριόριστη χωρίς Stop-Loss. Πάντα αυστηρό SL πάνω από τον EMA20 και προσοχή στο Short Squeeze!")
+        st.dataframe(st.session_state["corpse_df"], use_container_width=True, hide_index=True, key="corpse_short_table")
+        for rank_c, tk_c in enumerate(st.session_state.get("corpse_top3") or [], 1):
+            with st.expander(f"💀 #{rank_c} ΠΤΩΜΑ (SHORT TARGET): {tk_c} — Πάτα για Πλάνο Short, Χρέη 10-K & Boardroom", expanded=False):
+                render_full_inspection(tk_c, ism_mfg, ism_srv, gemini_key, lang_mode, key_prefix=f"sh{rank_c}")
 
 # ==============================================================================
 # TAB 3: 🕶️ RADAR / HOLD WATCHLIST

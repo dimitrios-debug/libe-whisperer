@@ -22,7 +22,7 @@ warnings.filterwarnings("ignore")
 # PAGE CONFIG & CLASSIFIED BLOOMBERG-FOR-SPIES TERMINAL STYLING (v4.0)
 # ==============================================================================
 st.set_page_config(
-    page_title="LIBE INTEL // BLOOMBERG SPY TERMINAL v4.3",
+    page_title="LIBE INTEL // BLOOMBERG SPY TERMINAL v4.4",
     page_icon="🕵️",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -250,7 +250,7 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-SEC_HEADERS = {"User-Agent": "LibeFundSpyTerminal/4.3 (contact: research@libefund.local)"}
+SEC_HEADERS = {"User-Agent": "LibeFundSpyTerminal/4.4 (contact: research@libefund.local)"}
 WATCHLIST_FILE = "whisperer_watchlist.json"
 DILUTION_FORMS = {"S-3", "S-3/A", "424B5", "S-1", "S-1/A", "F-3", "F-3/A", "424B4", "RW"}
 
@@ -2162,7 +2162,7 @@ def run_gemini_spy_dossier(api_key: str, lang_mode: str, ticker: str, cname: str
     else:
         lang_instr = "Γράψε ΟΛΟΚΛΗΡΗ την ανάλυση σε ζωντανά, κοφτερά, πλούσια ΕΛΛΗΝΙΚΑ (καμία αμετάφραστη αγγλική παράγραφος!)."
 
-    prompt = f"""You are **LIBE FUND v4.3 ULTIMATE WHISPERER** — elite Hedge Fund Forensic Analyst, M&A Deal-Maker Lawyer/Economist mentor, and Wall Street spy.
+    prompt = f"""You are **LIBE FUND v4.4 ULTIMATE WHISPERER** — elite Hedge Fund Forensic Analyst, M&A Deal-Maker Lawyer/Economist mentor, and Wall Street spy.
 {lang_instr}{time_rule}
 
 OFFICIAL DATA FOR {ticker} ({cname}):
@@ -2288,7 +2288,8 @@ def render_full_inspection(ticker: str, ism_mfg: float, ism_srv: float, gemini_k
     tm_tag = f" [TIME MACHINE: {as_of_date}]" if as_of_date else ""
     with st.spinner(f"🕵️ LIBE SPY TERMINAL{tm_tag}: Φόρτωση Daily Chart, SEC Filings, Form 4 XML & Φακέλου Στελεχών για {ticker}..."):
         mkt = fetch_market_snapshot(ticker, as_of_date=as_of_date)
-        sec = fetch_sec_company_data(ticker, parse_form4_xml=True, scan_latest_filings=True, as_of_date=as_of_date)
+        do_deep_scan = True if as_of_date is None else bool(st.session_state.get("tm_deep_filings_chk", False))
+        sec = fetch_sec_company_data(ticker, parse_form4_xml=True, scan_latest_filings=do_deep_scan, as_of_date=as_of_date)
 
     if not mkt.get("ok"):
         st.error(mkt.get("error", "Σφάλμα φόρτωσης."))
@@ -2606,7 +2607,7 @@ def render_full_inspection(ticker: str, ism_mfg: float, ism_srv: float, gemini_k
 default_secret_key = get_saved_gemini_key()
 
 with st.sidebar:
-    st.markdown("## 🕵️ LIBE SPY TERMINAL v4.3")
+    st.markdown("## 🕵️ LIBE SPY TERMINAL v4.4")
     st.info(f"📱 **Κινητό (Wi-Fi):** `http://{get_local_ip()}:8501`")
 
     st.divider()
@@ -2674,7 +2675,7 @@ with st.sidebar:
 ai_badge = "<span class='spy-badge'>AI BRAIN: ONLINE</span>" if gemini_key else "<span class='spy-badge-amber'>AI BRAIN: INSERT KEY</span>"
 st.markdown(f"""
 <div class="spy-topbar">
-    <div class="spy-title">🕵️ LIBE FUND // BLOOMBERG SPY TERMINAL v4.3</div>
+    <div class="spy-title">🕵️ LIBE FUND // BLOOMBERG SPY TERMINAL v4.4</div>
     <div>
         {ai_badge}
         <span class="spy-badge-purple">TIME MACHINE: READY</span>
@@ -2979,6 +2980,7 @@ with tab_tm:
         if tm_rows:
             st.session_state["tm_scan_df"] = pd.DataFrame(tm_rows).sort_values("Score ΤΟΤΕ", ascending=False).reset_index(drop=True)
             st.session_state["tm_scan_date"] = as_of_s
+            st.session_state.pop("pick_tm_sel", None)
 
     if "tm_scan_df" in st.session_state:
         st.markdown(f"<div class='sec-hdr'>📡 ΣΑΡΩΣΗ ΑΓΟΡΑΣ ΣΤΙΣ {st.session_state.get('tm_scan_date', '')} (ΧΩΡΙΣ LOOK-AHEAD)</div>", unsafe_allow_html=True)
@@ -3037,6 +3039,32 @@ with tab_tm:
         tm_acc["history_log"] = []
         save_tm_account(tm_acc)
         st.rerun()
+
+    t_tk = tm_acc.get("active_ticker") or "RKLB"
+    t_cur = tm_acc.get("cur_date") or tm_start_date.strftime("%Y-%m-%d")
+    t_ent_dt = tm_acc.get("entry_date") or t_cur
+    cur_dt_obj = datetime.strptime(t_cur, "%Y-%m-%d").date()
+    at_today = cur_dt_obj >= today_obj
+
+    # Quick-switch bar inside Time Machine so you can change ticker anytime without getting stuck!
+    qs1, qs2, qs3 = st.columns([1.8, 1.2, 2.0])
+    with qs1:
+        qs_tk_in = st.text_input("🎯 Ενεργή Μετοχή Backtest (γράψε νέο Ticker):", value=t_tk, key="tm_live_switch_tk").upper().strip()
+    with qs2:
+        st.write("")
+        if st.button("⚡ ΦΟΡΤΩΣΕ ΝΕΑ ΜΕΤΟΧΗ", type="primary", use_container_width=True, key="tm_quick_load_btn"):
+            if qs_tk_in:
+                s_dt_str = tm_start_date.strftime("%Y-%m-%d")
+                tm_acc["active_ticker"] = qs_tk_in
+                tm_acc["entry_date"] = s_dt_str
+                tm_acc["cur_date"] = s_dt_str
+                tm_acc["entry_price"] = None
+                tm_acc["history_log"] = []
+                save_tm_account(tm_acc)
+                st.rerun()
+    with qs3:
+        st.write("")
+        deep_filing_on_step = st.checkbox("📄 Κατέβασε & κείμενο 10-K/6-K σε κάθε βήμα (πιο αργό αλλά πιο βαθύ)", value=False, key="tm_deep_filings_chk")
 
     t_tk = tm_acc.get("active_ticker") or "RKLB"
     t_cur = tm_acc.get("cur_date") or tm_start_date.strftime("%Y-%m-%d")

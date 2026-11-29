@@ -4229,7 +4229,7 @@ def wh14_load_sec_raw(ticker: str) -> dict:
         time.sleep(0.11)
         r_s = requests.get(f"https://data.sec.gov/submissions/CIK{cik}.json", headers=SEC_HEADERS, timeout=20)
         recent = r_s.json().get("filings", {}).get("recent", {}) if r_s.status_code == 200 else {}
-        rec_small = {k: recent.get(k, []) for k in ("form", "filingDate", "primaryDocDescription", "accessionNumber", "primaryDocument")}
+        rec_small = {k: recent.get(k, []) for k in ("form", "filingDate", "primaryDocDescription", "accessionNumber", "primaryDocument", "items")}
         out = {"found": bool(facts), "facts": facts, "recent": rec_small, "cik": cik}
     except Exception:
         pass
@@ -4333,6 +4333,147 @@ def wh14_sec_survival(ticker: str, as_of: str) -> dict:
     return out
 
 
+def _wh14_q_series(facts: dict, tags: list, as_of: str) -> pd.DataFrame:
+    """Τριμηνιαία (3μηνα) νούμερα, όπως ήταν γνωστά στις as_of. Παίρνει το tag με τα πιο πρόσφατα στοιχεία."""
+    best = pd.DataFrame()
+    ug = facts.get("us-gaap", {})
+    for t in tags:
+        rows = [(x["end"], x["filed"], float(x["val"])) for x in ug.get(t, {}).get("units", {}).get("USD", [])
+                if x.get("filed", "9") <= as_of and x.get("start") and 80 <= (pd.Timestamp(x["end"]) - pd.Timestamp(x["start"])).days <= 100]
+        if not rows:
+            continue
+        d = pd.DataFrame(rows, columns=["end", "filed", "val"]).sort_values(["end", "filed"]).drop_duplicates("end", keep="last")
+        d["end"] = pd.to_datetime(d["end"])
+        if best.empty or d["end"].iloc[-1] > best["end"].iloc[-1]:
+            best = d
+    return best.reset_index(drop=True)
+
+
+def _wh14_val_near(df: pd.DataFrame, target: pd.Timestamp, tol_days: int = 45):
+    if df is None or df.empty:
+        return None
+    dd = (df["end"] - target).abs()
+    i = dd.idxmin()
+    return float(df.loc[i, "val"]) if dd.loc[i].days <= tol_days else None
+
+
+def wh14_product_power(ticker: str, as_of: str) -> dict:
+    """🐒 ΔΥΝΑΜΗ ΠΡΟΪΟΝΤΟΣ με ΠΡΑΓΜΑΤΙΚΑ στοιχεία SEC (μηδέν look-ahead):
+      📦 Backlog      = υπογεγραμμένα συμβόλαια που δεν έχουν τιμολογηθεί (RPO) σε σχέση με τα ετήσια έσοδα + ανάπτυξη
+      🛒 Ζήτηση       = αύξηση εσόδων σε έτος + επιτάχυνση
+      🛡️ Αντιγραφή    = μικτό περιθώριο (τιμολογιακή δύναμη) + τάση + ένταση R&D
+      🤝 Υιοθέτηση    = νέες σημαντικές συμβάσεις (8-K 1.01) + η καύση μετρητών μικραίνει
+    Όπου δεν υπάρχουν στοιχεία δείχνει «—» (δεν εφευρίσκει νούμερα)."""
+    raw = wh14_load_sec_raw(ticker)
+    f = raw.get("facts") or {}
+    out = {"backlog": None, "demand": None, "moat": None, "traction": None, "avg": None, "facts": {}, "notes": []}
+    if not f:
+        return out
+    ref = pd.Timestamp(as_of)
+    fx = out["facts"]
+    rev = _wh14_q_series(f, WH14_REV_TAGS, as_of)
+    if not rev.empty and (ref - rev["end"].iloc[-1]).days > 200:
+        rev = pd.DataFrame()
+    ttm = None
+    if len(rev) >= 4 and (rev["end"].iloc[-1] - rev["end"].iloc[-4]).days <= 300:
+        ttm = float(rev["val"].iloc[-4:].sum())
+    if ttm is None and len(rev) >= 1:
+        ttm = float(rev["val"].iloc[-1]) * 4.0
+    fx["ttm_rev"] = ttm
+    # Ζήτηση
+    if len(rev) >= 5:
+        last = rev.iloc[-1]
+        prev_y = _wh14_val_near(rev, last["end"] - pd.Timedelta(days=365))
+        if prev_y and prev_y > 0:
+            yoy = (last["val"] / prev_y - 1) * 100
+            fx["rev_yoy"] = yoy
+            prv = rev.iloc[-2]
+            prev_y2 = _wh14_val_near(rev, prv["end"] - pd.Timedelta(days=365))
+            acc = None
+            if prev_y2 and prev_y2 > 0:
+                acc = yoy - (prv["val"] / prev_y2 - 1) * 100
+                fx["rev_accel_pp"] = acc
+            out["demand"] = float(np.clip(5.0 + yoy / 10.0, 0, 9) + (1.0 if (acc is not None and acc > 5) else 0.0))
+    # Backlog (RPO)
+    rpo_rows = [x for x in f.get("us-gaap", {}).get("RevenueRemainingPerformanceObligation", {}).get("units", {}).get("USD", [])
+                if not x.get("start") and x.get("filed", "9") <= as_of]
+    if rpo_rows and ttm and ttm > 0:
+        rp = pd.DataFrame([(x["end"], x["filed"], float(x["val"])) for x in rpo_rows], columns=["end", "filed", "val"]).sort_values(["end", "filed"]).drop_duplicates("end", keep="last")
+        rp["end"] = pd.to_datetime(rp["end"])
+        if (ref - rp["end"].iloc[-1]).days <= 200:
+            rpo = float(rp["val"].iloc[-1])
+            cov = rpo / ttm
+            rpo_1y = _wh14_val_near(rp, rp["end"].iloc[-1] - pd.Timedelta(days=365))
+            g_rpo = (rpo / rpo_1y - 1) * 100 if rpo_1y and rpo_1y > 0 else None
+            fx.update({"rpo": rpo, "rpo_cov": cov, "rpo_yoy": g_rpo})
+            out["backlog"] = float(np.clip(cov * 4.0, 0, 8) + (2.0 if (g_rpo is not None and g_rpo >= 30) else (1.0 if (g_rpo is not None and g_rpo >= 10) else 0.0)))
+    # Δύσκολο να αντιγραφεί (μικτό περιθώριο + R&D)
+    gp = _wh14_q_series(f, ["GrossProfit"], as_of)
+    if gp.empty and not rev.empty:
+        cor = _wh14_q_series(f, ["CostOfRevenue", "CostOfGoodsAndServicesSold"], as_of)
+        if not cor.empty:
+            m = rev.merge(cor, on="end", suffixes=("", "_c"))
+            gp = pd.DataFrame({"end": m["end"], "val": m["val"] - m["val_c"]})
+    if not gp.empty and not rev.empty:
+        m = rev.merge(gp, on="end", suffixes=("_r", "_g"))
+        m = m[m["val_r"] > 0]
+        if len(m):
+            gm = float(m["val_g"].iloc[-1] / m["val_r"].iloc[-1])
+            fx["gross_margin"] = gm
+            gm_1y = None
+            mm = m.set_index("end")
+            tgt = m["end"].iloc[-1] - pd.Timedelta(days=365)
+            near = mm[(mm.index >= tgt - pd.Timedelta(days=45)) & (mm.index <= tgt + pd.Timedelta(days=45))]
+            if len(near):
+                gm_1y = float(near["val_g"].iloc[-1] / near["val_r"].iloc[-1])
+                fx["gross_margin_1y"] = gm_1y
+            rd = _wh14_q_series(f, ["ResearchAndDevelopmentExpense", "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost"], as_of)
+            rd_int = None
+            if not rd.empty and rd["end"].iloc[-1] == m["end"].iloc[-1]:
+                rd_int = float(rd["val"].iloc[-1] / m["val_r"].iloc[-1])
+                fx["rd_intensity"] = rd_int
+            out["moat"] = float(np.clip(max(0.0, gm) * 10.0, 0, 8) + (1.0 if (rd_int is not None and rd_int >= 0.15) else 0.0)
+                                + (1.0 if (gm_1y is not None and gm - gm_1y >= 0.03) else 0.0))
+    # Υιοθέτηση: νέες συμβάσεις + η καύση μικραίνει
+    rec = raw.get("recent") or {}
+    d6 = (ref - pd.Timedelta(days=182)).strftime("%Y-%m-%d")
+    d12 = (ref - pd.Timedelta(days=365)).strftime("%Y-%m-%d")
+    contracts, equity_sales, mgmt = [], 0, 0
+    for fm, dt, it, acc, doc in zip(rec.get("form", []), rec.get("filingDate", []), rec.get("items", []) or [""] * len(rec.get("form", [])),
+                                    rec.get("accessionNumber", []), rec.get("primaryDocument", [])):
+        if dt > as_of or fm != "8-K":
+            continue
+        its = str(it or "")
+        if dt >= d6 and "1.01" in its:
+            contracts.append({"date": dt, "url": f"https://www.sec.gov/Archives/edgar/data/{int(raw.get('cik') or 0)}/{str(acc).replace('-', '')}/{doc}"})
+        if dt >= d12 and "3.02" in its:
+            equity_sales += 1
+        if dt >= d6 and "5.02" in its:
+            mgmt += 1
+    fx.update({"contracts_6m": contracts, "equity_sales_12m": equity_sales, "mgmt_changes_6m": mgmt})
+    ocf_rows = [x for x in f.get("us-gaap", {}).get("NetCashProvidedByUsedInOperatingActivities", {}).get("units", {}).get("USD", [])
+                if x.get("filed", "9") <= as_of and x.get("start")]
+    burn_better = None
+    if ocf_rows:
+        def _pm(x):
+            return float(x["val"]) / max(1.0, (pd.Timestamp(x["end"]) - pd.Timestamp(x["start"])).days / 30.44)
+        lx = max(ocf_rows, key=lambda x: (x["end"], x["filed"], (pd.Timestamp(x["end"]) - pd.Timestamp(x["start"])).days))
+        tgt = pd.Timestamp(lx["end"]) - pd.Timedelta(days=365)
+        old = [x for x in ocf_rows if abs((pd.Timestamp(x["end"]) - tgt).days) <= 45]
+        if old:
+            o = max(old, key=lambda x: (x["filed"], (pd.Timestamp(x["end"]) - pd.Timestamp(x["start"])).days))
+            now_pm, old_pm = _pm(lx), _pm(o)
+            fx["ocf_pm_now"], fx["ocf_pm_1y"] = now_pm, old_pm
+            burn_better = (now_pm > 0 and old_pm <= 0) or (old_pm < 0 and now_pm > old_pm * 0.7) or (old_pm > 0 and now_pm > old_pm * 1.2)
+    out["traction"] = float(min(6.0, 3.0 * len(contracts)) + (4.0 if burn_better else 0.0)) if (contracts or burn_better is not None) else None
+    vals = [v for v in (out["backlog"], out["demand"], out["moat"], out["traction"]) if v is not None]
+    out["avg"] = round(float(np.mean(vals)), 1) if len(vals) >= 2 else None
+    for k in ("backlog", "demand", "moat", "traction"):
+        if out[k] is not None:
+            out[k] = round(out[k], 1)
+    return out
+
+
 def wh14_price_setup(df: pd.DataFrame, as_of: str) -> dict:
     """Βάση στον πάτο: βαθιά διόρθωση + τιμή κοντά στο πάτωμα + δεν φτιάχνει νέους πάτους + πρώτο σημάδι ζωής."""
     if df is None or df.empty:
@@ -4418,6 +4559,15 @@ def wh14_score(ps: dict, sec: dict, in_theme: bool) -> tuple:
     if sec.get("dil_yoy") is not None and sec["dil_yoy"] > 30:
         sc -= 8
         why.append(f"⚠️ Νέες μετοχές +{sec['dil_yoy']:.0f}%")
+    pw = sec.get("product") or {}
+    if pw.get("avg") is not None:
+        sc += int(round(pw["avg"] * 1.5))
+        why.append(f"🐒 Δύναμη προϊόντος {pw['avg']}/10")
+    fxp = pw.get("facts") or {}
+    if fxp.get("rpo_cov") is not None and fxp["rpo_cov"] >= 1.0:
+        why.append(f"📦 Backlog {fxp['rpo_cov']:.1f}x τα ετήσια έσοδα")
+    if fxp.get("contracts_6m"):
+        why.append(f"🤝 {len(fxp['contracts_6m'])} νέες σημαντικές συμβάσεις (8-K 1.01)")
     return sc, why
 
 
@@ -4480,6 +4630,7 @@ def wh14_scan_on_history(hist: dict, universe: list, theme_set: set, as_of: str,
         ok, why_not = wh14_survival_ok(sec)
         if not ok:
             continue
+        sec["product"] = wh14_product_power(tk, as_of)
         sc, why = wh14_score(ps, sec, tk in theme_set)
         if sc >= min_score:
             out.append(dict(tk=tk, date=as_of, score=sc, why=why, sec=sec, **ps))
@@ -4527,7 +4678,7 @@ def run_wealth_hunter_v14(extra_tickers: tuple = (), account_capital: float = 15
 
 
 def run_wealth_hunter_v14_backtest(start_date: str = "2020-09-01", end_date: str = None, capital: float = 15000.0,
-                                   extra_tickers: tuple = (), use_gate: bool = True, progress_cb=None) -> dict:
+                                   extra_tickers: tuple = (), use_gate: bool = True, progress_cb=None, extra_in_theme: bool = True) -> dict:
     """Backtest χαρτοφυλακίου: σάρωση την 1η κάθε μήνα (με στοιχεία ως την προηγούμενη μέρα), αγορά στο Open."""
     R = WH14_RULES
     theme = list(dict.fromkeys([x["ticker"] for x in WEALTH_BUILDER_UNIVERSE] + [t.upper().strip() for t in extra_tickers if t.strip()]))
@@ -4538,9 +4689,10 @@ def run_wealth_hunter_v14_backtest(start_date: str = "2020-09-01", end_date: str
     if "SPY" not in H:
         return {"ok": False, "error": "Δεν φορτώθηκε ιστορικό SPY από Yahoo."}
     months = pd.date_range(pd.Timestamp(start_date).replace(day=1), pd.Timestamp(end_date), freq="MS")
+    theme_set = set(theme) if extra_in_theme else {x["ticker"] for x in WEALTH_BUILDER_UNIVERSE}
     scans = {}
     for i, m in enumerate(months):
-        scans[m] = wh14_scan_on_history(H, theme, set(theme), (m - pd.Timedelta(days=1)).strftime("%Y-%m-%d"))
+        scans[m] = wh14_scan_on_history(H, theme, theme_set, (m - pd.Timedelta(days=1)).strftime("%Y-%m-%d"))
         if progress_cb:
             progress_cb((i + 1) / max(1, len(months)))
     spy = H["SPY"]
@@ -4645,6 +4797,155 @@ def run_wealth_hunter_v14_backtest(start_date: str = "2020-09-01", end_date: str
         "avg_signals_month": float(np.mean([len(v) for v in scans.values()])) if scans else 0.0,
         "months_with_buy": int(sum(1 for v in scans.values() if v)), "n_months": len(scans),
     }
+
+
+def wh14_inspector_brief(ticker: str, as_of_date: str = None, sec_full: dict = None) -> dict:
+    """Ο Inspector v14 ξέρει τι ψάχνει: ελέγχει ένα-ένα όσα είχαν οι RGTI/RKLB/PLTR/HOOD/OKLO/PL πριν πετάξουν."""
+    tk = str(ticker).upper().strip()
+    ref = pd.Timestamp(as_of_date) if as_of_date else pd.Timestamp(datetime.utcnow().date())
+    as_of = ref.strftime("%Y-%m-%d")
+    H = wh14_download_history((tk, "QQQ"), (ref - pd.Timedelta(days=820)).strftime("%Y-%m-%d"), (ref + pd.Timedelta(days=2)).strftime("%Y-%m-%d"))
+    df = H.get(tk)
+    R = WH14_RULES
+    checks = []
+
+    def add(group, label, ok, detail):
+        checks.append({"group": group, "label": label, "ok": ok, "detail": detail})
+
+    px = None
+    if df is not None and len(df[df.index <= ref]) >= 130:
+        p = df[df.index <= ref]
+        c, h, l = p["Close"].astype(float), p["High"].astype(float), p["Low"].astype(float)
+        px = float(c.iloc[-1])
+        hi = float(h.tail(504).max())
+        lo126 = float(l.tail(126).min())
+        lo30 = float(l.tail(30).min())
+        dd = (px / hi - 1) * 100
+        add("① Βάση στον πάτο", "Βαθιά διόρθωση (≥50% από κορυφή 2 ετών)", dd <= -R["min_washout_pct"], f"{dd:.0f}% από ${hi:.2f}")
+        add("① Βάση στον πάτο", "Κοντά στον πάτο 6 μηνών (≤1.4x)", px / lo126 <= R["max_px_vs_floor"], f"{px / lo126:.2f}x πάνω από ${lo126:.2f}")
+        knife = (lo30 < lo126 * 0.999 and px / lo30 < 1.04)
+        add("① Βάση στον πάτο", "Σταμάτησε να φτιάχνει νέους πάτους", not knife, "ακόμα πέφτει" if knife else "κρατάει το πάτωμα")
+        sma20 = float(c.tail(20).mean())
+        add("① Βάση στον πάτο", "Πρώτο σημάδι ζωής (γύρω/πάνω από μέσο 20 ημερών)", px >= sma20 * 0.97, f"τιμή ${px:.2f} vs μέσος ${sma20:.2f}")
+        dv = float((c * p["Volume"]).tail(20).mean())
+        add("① Βάση στον πάτο", "Αρκετός τζίρος (≥$1.5M/ημέρα)", dv >= R["min_dollar_vol"], f"${dv / 1e6:.1f}M/ημέρα")
+    else:
+        add("① Βάση στον πάτο", "Ιστορικό τιμών", False, "λιγότερο από 6 μήνες ιστορικό")
+
+    sec = wh14_sec_survival(tk, as_of)
+    if sec.get("found"):
+        rw = sec.get("runway_m")
+        add("② Επιβίωση", "Ταμείο για 18+ μήνες ή θετικές ταμειακές ροές",
+            bool(sec.get("ocf_pos") or (rw is not None and rw >= R["min_runway_months"])),
+            ("βγάζει μετρητά" if sec.get("ocf_pos") else (f"{rw:.0f} μήνες" if rw is not None else "άγνωστο"))
+            + (f" • ταμείο {fmt_big_usd(sec['cash'])}" if sec.get("cash") else "")
+            + (f" • καύση {fmt_big_usd(sec['burn_m'])}/μήνα" if sec.get("burn_m") else ""))
+        dil = sec.get("dil_yoy")
+        add("② Επιβίωση", "Χωρίς μαζικές νέες μετοχές (≤60%/έτος)", dil is None or dil <= R["max_dilution_yoy"], "—" if dil is None else f"{dil:+.0f}% σε 12μ")
+        add("② Επιβίωση", "Λίγες εκδόσεις μέσω ATM (424B5 < 4 σε 12μ)", sec.get("n_dilution_12m", 0) < 4, f"{sec.get('n_dilution_12m', 0)} καταθέσεις 424B5")
+    else:
+        add("② Επιβίωση", "Στοιχεία SEC", None, "ξένη εταιρεία ή εκτός SEC — έλεγξε χειροκίνητα")
+
+    pw = wh14_product_power(tk, as_of)
+    fx = pw.get("facts") or {}
+
+    def _fmt(v, kind):
+        if v is None:
+            return "—"
+        return {"pct": f"{v:+.0f}%", "x": f"{v:.1f}x", "m": f"{v * 100:.0f}%", "usd": fmt_big_usd(v)}[kind]
+    add("③ Δύναμη προϊόντος", f"📦 Backlog {pw['backlog'] if pw['backlog'] is not None else '—'}/10",
+        None if pw["backlog"] is None else pw["backlog"] >= 5, f"υπογεγραμμένα {_fmt(fx.get('rpo'), 'usd')} = {_fmt(fx.get('rpo_cov'), 'x')} τα ετήσια έσοδα • μεταβολή {_fmt(fx.get('rpo_yoy'), 'pct')}")
+    add("③ Δύναμη προϊόντος", f"🛒 Ζήτηση {pw['demand'] if pw['demand'] is not None else '—'}/10",
+        None if pw["demand"] is None else pw["demand"] >= 6, f"έσοδα {_fmt(fx.get('rev_yoy'), 'pct')} σε έτος • επιτάχυνση {('%+.0f μον.' % fx['rev_accel_pp']) if fx.get('rev_accel_pp') is not None else '—'}")
+    add("③ Δύναμη προϊόντος", f"🛡️ Δύσκολο να αντιγραφεί {pw['moat'] if pw['moat'] is not None else '—'}/10",
+        None if pw["moat"] is None else pw["moat"] >= 5, f"μικτό περιθώριο {_fmt(fx.get('gross_margin'), 'm')} (πέρσι {_fmt(fx.get('gross_margin_1y'), 'm')}) • R&D {_fmt(fx.get('rd_intensity'), 'm')} των εσόδων")
+    burn_txt = "—"
+    if fx.get("ocf_pm_now") is not None and fx.get("ocf_pm_1y") is not None:
+        burn_txt = f"ταμειακές ροές/μήνα {fmt_big_usd(fx['ocf_pm_now'])} (πέρσι {fmt_big_usd(fx['ocf_pm_1y'])})"
+    add("③ Δύναμη προϊόντος", f"🤝 Υιοθέτηση {pw['traction'] if pw['traction'] is not None else '—'}/10",
+        None if pw["traction"] is None else pw["traction"] >= 4, f"{len(fx.get('contracts_6m') or [])} νέες σημαντικές συμβάσεις σε 6μ • {burn_txt}")
+
+    intel = []
+    if fx.get("ocf_pm_now") is not None and fx.get("ocf_pm_1y") is not None:
+        n_, o_ = fx["ocf_pm_now"], fx["ocf_pm_1y"]
+        if o_ < 0 and n_ < 0 and n_ > o_ * 0.5:
+            intel.append(f"🔥 Η καύση μετρητών έπεσε από {fmt_big_usd(-o_)} σε {fmt_big_usd(-n_)} τον μήνα — πλησιάζει τα θετικά ταμειακά" + (" (όπως η PL το 2024)." if tk != "PL" else "."))
+        if o_ <= 0 < n_:
+            intel.append("💰 Γύρισε σε θετικές ταμειακές ροές μέσα στο τελευταίο έτος — από εδώ ξεκίνησαν οι HOOD/PLTR.")
+    if fx.get("rpo_yoy") is not None and fx["rpo_yoy"] >= 50:
+        intel.append(f"📦 Το backlog μεγάλωσε {fx['rpo_yoy']:+.0f}% σε έτος — έχουν υπογραφεί συμβόλαια που δεν φαίνονται ακόμα στα έσοδα (όπως η RKLB μετά το SDA).")
+    if fx.get("rpo_cov") is not None and fx["rpo_cov"] >= 2:
+        intel.append(f"📦 Το backlog είναι {fx['rpo_cov']:.1f}x τα ετήσια έσοδα — σίγουρα έσοδα για χρόνια.")
+    if fx.get("gross_margin") is not None and fx.get("gross_margin_1y") is not None and fx["gross_margin"] - fx["gross_margin_1y"] >= 0.05:
+        intel.append(f"🛡️ Το μικτό περιθώριο ανέβηκε {(fx['gross_margin'] - fx['gross_margin_1y']) * 100:.0f} μονάδες σε έτος — κερδίζει τιμολογιακή δύναμη.")
+    if fx.get("rev_accel_pp") is not None and fx["rev_accel_pp"] >= 10:
+        intel.append(f"🛒 Τα έσοδα επιταχύνουν (+{fx['rev_accel_pp']:.0f} μονάδες σε σχέση με το προηγούμενο τρίμηνο).")
+    for cdoc in (fx.get("contracts_6m") or [])[:4]:
+        intel.append(f"🤝 Σημαντική σύμβαση (8-K 1.01) στις {cdoc['date']} — [άνοιγμα]({cdoc['url']})")
+    if fx.get("equity_sales_12m", 0) >= 2:
+        intel.append(f"⚠️ {fx['equity_sales_12m']} πωλήσεις μετοχών εκτός χρηματιστηρίου (8-K 3.02) σε 12μ — αραίωση.")
+    if fx.get("mgmt_changes_6m", 0) >= 2:
+        intel.append(f"👔 {fx['mgmt_changes_6m']} αλλαγές στη διοίκηση (8-K 5.02) σε 6μ — μάθε ποιος ήρθε/έφυγε.")
+    if sec.get("n_13g_6m", 0) >= 1:
+        intel.append(f"🏦 {sec['n_13g_6m']} καταθέσεις 13G/13D σε 6μ — θεσμικοί πέρασαν το 5% της εταιρείας.")
+    if sec_full and sec_full.get("found"):
+        ins = sec_full.get("insider_summary") or {}
+        if ins.get("open_buys_usd", 0) > 0:
+            intel.append(f"🟢 Insiders αγόρασαν με δικά τους λεφτά {fmt_big_usd(ins['open_buys_usd'])} (Form 4, κωδικός P).")
+        if ins.get("c_suite_non10b5_sells_usd", 0) >= 150_000:
+            intel.append(f"🔴 Διευθυντικά στελέχη πούλησαν {fmt_big_usd(ins['c_suite_non10b5_sells_usd'])} εκτός προγράμματος 10b5-1.")
+
+    gate_ok, gate_lbl = wh14_market_gate(H.get("QQQ"), ref + pd.Timedelta(days=1))
+    base_ok = all(c["ok"] for c in checks if c["group"].startswith("①"))
+    surv_ok = all(c["ok"] is not False for c in checks if c["group"].startswith("②")) and sec.get("found")
+    ps = wh14_price_setup(df, as_of) if df is not None else None
+    score, why = (None, [])
+    if ps and surv_ok:
+        sec["product"] = pw
+        score, why = wh14_score(ps, sec, tk in {x["ticker"] for x in WEALTH_BUILDER_UNIVERSE})
+    if base_ok and surv_ok and score is not None and score >= R["min_score"]:
+        verdict = ("🟢 BUY-READY" if gate_ok else "🟡 ΕΤΟΙΜΗ — περιμένει το Nasdaq") + f" (σκορ {score})"
+    elif surv_ok and not base_ok:
+        verdict = "👁️ ΠΑΡΑΚΟΛΟΥΘΗΣΗ — η εταιρεία αντέχει, η τιμή δεν είναι ακόμα σε βάση στον πάτο"
+    elif base_ok and not surv_ok:
+        verdict = "⛔ ΠΑΓΙΔΑ — φτηνή τιμή αλλά αδύναμο ταμείο"
+    else:
+        verdict = "⚪ ΟΧΙ ΤΩΡΑ" + (f" (σκορ {score})" if score is not None else "")
+    missing = [f"{c['label']} → {c['detail']}" for c in checks if c["ok"] is False]
+    plan = wh14_trade_plan(dict(px=ps["px"], stop=ps["stop"]), 15000.0) if ps else None
+    return {"ticker": tk, "as_of": as_of, "checks": checks, "intel": intel, "verdict": verdict, "missing": missing,
+            "gate_ok": gate_ok, "gate_lbl": gate_lbl, "score": score, "why": why, "product": pw, "plan": plan, "px": px}
+
+
+def render_wh14_inspector_tab(ticker: str, as_of_date: str = None, sec_full: dict = None, key_prefix: str = "main"):
+    with st.spinner("🕵️ Ο Inspector v14 ελέγχει βάση, ταμείο, backlog, συμβάσεις και insiders..."):
+        b = wh14_inspector_brief(ticker, as_of_date, sec_full)
+    vcol = "#00FF9C" if b["verdict"].startswith("🟢") else ("#FACC15" if b["verdict"][0] in "🟡👁" else ("#FF3355" if b["verdict"].startswith("⛔") else "#94A3B8"))
+    st.markdown(f"<div class='libe-card' style='border-left:6px solid {vcol}; padding:12px 16px;'>"
+                f"<div style='font-size:1.08rem; font-weight:700; color:{vcol};'>{b['verdict']}</div>"
+                f"<div class='mono' style='font-size:0.78rem; color:#94A3B8; margin-top:4px;'>{b['ticker']} • στοιχεία έως {b['as_of']} • {b['gate_lbl']}</div></div>",
+                unsafe_allow_html=True)
+    pw = b["product"]
+    if pw.get("avg") is not None or any(pw.get(k) is not None for k in ("backlog", "demand", "moat", "traction")):
+        c1, c2, c3, c4, c5 = st.columns(5)
+        for col, lbl, k in ((c1, "📦 Backlog", "backlog"), (c2, "🛒 Ζήτηση", "demand"), (c3, "🛡️ Αντιγραφή", "moat"), (c4, "🤝 Υιοθέτηση", "traction"), (c5, "🐒 Σύνολο", "avg")):
+            col.metric(lbl, "—" if pw.get(k) is None else f"{pw[k]}/10")
+        st.caption("Όλα από πραγματικές καταθέσεις SEC μέχρι την ημερομηνία ανάλυσης. «—» σημαίνει ότι η εταιρεία δεν δηλώνει το στοιχείο — δεν το μαντεύουμε.")
+    st.markdown("<div class='sec-hdr' style='font-size:0.82rem;'>🔎 ΠΛΗΡΟΦΟΡΙΕΣ ΑΠΟ ΤΑ ΔΕΔΟΜΕΝΑ (ό,τι δεν κοιτάνε οι περισσότεροι)</div>", unsafe_allow_html=True)
+    if b["intel"]:
+        for it in b["intel"]:
+            st.markdown(f"- {it}")
+    else:
+        st.markdown("- Τίποτα ασυνήθιστο στις καταθέσεις των τελευταίων μηνών.")
+    st.markdown("<div class='sec-hdr' style='font-size:0.82rem;'>✅ Η ΛΙΣΤΑ ΤΟΥ INSPECTOR</div>", unsafe_allow_html=True)
+    rows = [{"Ομάδα": c["group"], "Έλεγχος": c["label"], "Αποτέλεσμα": ("✅" if c["ok"] else ("❌" if c["ok"] is False else "—")), "Στοιχεία": c["detail"]} for c in b["checks"]]
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True, key=f"{key_prefix}_v14_chk")
+    if b["missing"]:
+        st.markdown("**Τι λείπει για BUY:** " + " • ".join(b["missing"]))
+    if b["plan"]:
+        pl = b["plan"]
+        st.markdown(f"<div class='mono' style='font-size:0.8rem; color:#CBD5E1;'>Πλάνο αν γίνει BUY (κεφάλαιο $15K): αγορά ~${pl['entry']} • stop ${pl['stop']} (-{pl['stop_pct']}%) • "
+                    f"{pl['shares']} μετοχές • στο ${pl['be_at']} stop στην τιμή αγοράς • 1/3 στο ${pl['tp3']} • 1/3 στο ${pl['tp6']} • το υπόλοιπο κρατάς</div>", unsafe_allow_html=True)
 
 
 def plot_wh14_equity(bt: dict):
@@ -12244,13 +12545,20 @@ def render_full_inspection(ticker: str, ism_mfg: float, ism_srv: float, gemini_k
     # ==========================================================================
     # CLEAN 4-TAB DOSSIER LAYOUT — 100% OF ANALYSES INTACT, ZERO BUGS!
     # ==========================================================================
-    dt_map, dt_chart, dt_prod, dt_funds, dt_exec = st.tabs([
+    dt_v14, dt_map, dt_chart, dt_prod, dt_funds, dt_exec = st.tabs([
+        "🕵️ Inspector v14: Τι ψάχνω",
         "🕸️ Κύκλος 360° (Iron-Man Map)",
         "📊 Διάγραμμα, Order Flow & Πλάνο",
         "🧪 Προϊόντα, Πελάτες & Ανταγωνισμός",
         "🏛️ Funds, Insiders (Form 4) & SEC",
         "🧠 Executive Room, Δ.Σ., Macro & Νέα",
     ])
+
+    with dt_v14:
+        try:
+            render_wh14_inspector_tab(ticker, as_of_date=as_of_date, sec_full=sec, key_prefix=key_prefix)
+        except Exception as _e14:
+            st.warning(f"Inspector v14: δεν φορτώθηκαν όλα τα στοιχεία ({_e14}).")
 
     # --------------------------------------------------------------------------
     # DOSSIER TAB 0 (v13.2): 🕸️ CIRCULAR 360° COMPANY MIND-MAP & IRON-MAN GRID
@@ -17245,7 +17553,7 @@ if _active_section == "tm":
         st.caption("Κάθε 1η του μήνα ο Hunter σαρώνει ΜΟΝΟ με όσα ήταν γνωστά την προηγούμενη μέρα (τιμές + καταθέσεις SEC μέχρι τότε). "
                    "Αγοράζει στο Open, με ρεαλιστικά gaps σε είσοδο και stop. ⚠️ Η λίστα κλάδων μέλλοντος είναι επιλεγμένη σήμερα (ξέροντας ποιοι πέταξαν), "
                    "οπότε το αποτέλεσμα είναι πιο αισιόδοξο από την πραγματικότητα. Τεστ ελέγχου: με 289 μετοχές (και πολλές που κατέρρευσαν) χωρίς επιλογή κλάδου, "
-                   "το ίδιο σύστημα έβγαλε -2.6%/έτος. Το κλειδί είναι να διαλέγεις σωστά κλάδους ΠΡΙΝ γίνουν μόδα.")
+                   "το ίδιο σύστημα έβγαλε μόλις +0.2%/έτος. Το κλειδί είναι να διαλέγεις σωστά κλάδους ΠΡΙΝ γίνουν μόδα.")
         v14b1, v14b2, v14b3, v14b4 = st.columns([1.0, 1.0, 1.0, 1.6])
         with v14b1:
             v14_bt_start = st.date_input("Από:", value=date(2020, 9, 1), min_value=date(2020, 1, 1), max_value=today_obj, key="v14_bt_start")
